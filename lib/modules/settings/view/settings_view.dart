@@ -3,6 +3,7 @@ import 'package:get/get.dart';
 import 'package:pos/custom_widgets/form_input_field/form_input_field.dart';
 import 'package:pos/custom_widgets/pos_button/pos_button.dart';
 import 'package:pos/modules/settings/controller/settings_controller.dart';
+import 'package:pos/modules/settings/view/cash_drawer_section.dart';
 import 'package:pos/themes/styles/styles.dart';
 
 class SettingsView extends GetView<SettingsController> {
@@ -22,7 +23,9 @@ class SettingsView extends GetView<SettingsController> {
         alignment: Alignment.center,
         child: SizedBox(
           width: Styles.generaleWidth,
-          child: Padding(
+          // Scrolls: with the cash drawer section the form no longer fits a
+          // short till screen.
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(16.0),
             child: Column(
               children: [
@@ -50,6 +53,8 @@ class SettingsView extends GetView<SettingsController> {
                   allowDecimal: true,
                   isRequired: true,
                 ),
+                const SizedBox(height: 24),
+                const CashDrawerSection(),
                 const SizedBox(height: 24),
                 Container(
                   padding: const EdgeInsets.all(16),

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
+import 'package:pos/core/hardware/cash_drawer.dart';
 import 'package:pos/core/helpers/lbp_price.dart';
+import 'package:pos/core/helpers/scan_detector.dart';
 import 'package:pos/core/helpers/notify.dart';
 import 'package:intl/intl.dart';
 import 'package:pos/core/routes/paths.dart';
@@ -37,16 +39,16 @@ class _HomeScreenViewState extends State<HomeScreenView> {
     _barcodeController.addListener(_onBarcodeChanged);
   }
 
-  /// A hardware scanner types a whole code in a few milliseconds and usually
-  /// ends with a newline. A person types slowly and presses Enter.
+  /// A hardware scanner types a code at machine speed and usually ends with
+  /// Enter. A person types slowly and presses Enter.
   ///
   /// Auto-submitting after a 220 ms pause meant a cashier keying in a code by
   /// hand had it snatched away mid-entry, cleared, and reported "not found"
-  /// on every partial code. Only a scanner-speed burst is submitted on its
-  /// own; anything typed by hand waits for Enter.
-  static const Duration _scanBurstWindow = Duration(milliseconds: 120);
-  static const int _minScanLength = 4;
-  DateTime? _firstKeystrokeAt;
+  /// on every partial code. Only scanner-speed input is submitted on its own,
+  /// once the field has been quiet for [_scanIdle]; anything typed by hand
+  /// waits for Enter. See [ScanDetector] for how speed is judged.
+  static const Duration _scanIdle = Duration(milliseconds: 120);
+  final ScanDetector _scanDetector = ScanDetector();
 
   /// The same code arriving again this soon is the scan that was just rung
   /// up coming back, not a second item: a scanner that sends its code twice,
@@ -59,27 +61,19 @@ class _HomeScreenViewState extends State<HomeScreenView> {
   Timer? _repeatGuardTimer;
 
   void _onBarcodeChanged() {
-    _scanDebounce?.cancel();
-
     final raw = _barcodeController.text;
-    if (raw.isEmpty) {
-      _firstKeystrokeAt = null;
-      return;
-    }
-    _firstKeystrokeAt ??= DateTime.now();
+    // Cursor moves notify too; they are not keystrokes.
+    if (!_scanDetector.update(raw, DateTime.now())) return;
+    _scanDebounce?.cancel();
+    if (raw.isEmpty) return;
 
     if (raw.contains('\n') || raw.contains('\r')) {
       _submitScan(raw);
       return;
     }
 
-    final startedAt = _firstKeystrokeAt!;
-    _scanDebounce = Timer(_scanBurstWindow, () {
-      final code = _barcodeController.text.trim();
-      if (code.length < _minScanLength) return;
-      final typedIn = DateTime.now().difference(startedAt);
-      // Faster than a human could have typed it: treat it as a scan.
-      if (typedIn <= _scanBurstWindow * 2) _submitScan(code);
+    _scanDebounce = Timer(_scanIdle, () {
+      if (_scanDetector.looksScanned) _submitScan(_barcodeController.text);
     });
   }
 
@@ -91,7 +85,7 @@ class _HomeScreenViewState extends State<HomeScreenView> {
     final code = raw.replaceAll(RegExp(r'[\r\n]'), '').trim();
     // Cleared even for a dropped repeat, or the next scan is appended to it.
     _barcodeController.clear();
-    _firstKeystrokeAt = null;
+    _scanDetector.reset();
 
     if (code.isEmpty || _isRepeatOfLastScan(code)) {
       _refocusScanner();
@@ -198,6 +192,17 @@ class _HomeScreenViewState extends State<HomeScreenView> {
     _barcodeFocus.requestFocus();
   }
 
+  /// No Sale: pops the cash drawer to make change without ringing anything up.
+  Future<void> _noSale() async {
+    final result = await CashDrawer.instance.open();
+    _refocusScanner();
+    if (result.outcome == DrawerOutcome.disabled) {
+      Notify.info('No cash drawer', 'Set one up in Settings → Cash Drawer.');
+    } else if (result.needsAttention) {
+      Notify.error('Cash drawer did not open', result.message ?? '');
+    }
+  }
+
   /// Opens another screen and, once the cashier comes back to the till,
   /// leaves the cursor in the barcode field again.
   Future<void> _openAndReturnToScanner(String path, {dynamic arguments}) async {
@@ -238,6 +243,11 @@ class _HomeScreenViewState extends State<HomeScreenView> {
             : 'POS Desktop Demo')),
         backgroundColor: Colors.grey[200],
         actions: [
+          TextButton.icon(
+            icon: const Icon(Icons.point_of_sale),
+            label: const Text('No Sale'),
+            onPressed: _noSale,
+          ),
           IconButton(
             icon: const Icon(Icons.settings),
             onPressed: () => _openAndReturnToScanner(Paths.settingsScreen),

@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:developer';
 import 'package:get/get.dart';
+import 'package:pos/core/hardware/cash_drawer.dart';
 import 'package:pos/core/helpers/notify.dart';
 import 'package:pos/core/helpers/lbp_price.dart';
 import 'package:pos/core/helpers/money.dart';
@@ -111,25 +113,49 @@ class CheckoutController extends GetxController {
     calculateTotals();
   }
 
+  /// True while a sale or tab is being written. A second tap on Pay Now
+  /// during the save used to record the same basket twice.
+  bool _settling = false;
+
   Future<void> payNow() async {
+    if (_settling) return;
     if (cartItems.isEmpty) {
       Notify.error('Nothing to charge', 'Add an item before taking payment');
       return;
     }
+    _settling = true;
     try {
       final items = cartItems.map((item) => item.toJson()).toList();
       await SalesService.saveSale(
           items, totalUSD.value, totalLBP.value, exchangeRate.value, tva.value);
+      // Only once the sale is on disk does the drawer open: cash must never
+      // change hands for a sale the ledger does not have. The kick runs while
+      // the till returns to the sales screen; it cannot throw.
+      final drawer = CashDrawer.instance.open();
       _finishSale();
+      unawaited(drawer.then(_reportDrawer));
     } catch (e) {
       // Leaving the cart intact and staying put is the only safe outcome: the
       // sale was not recorded, so the cashier must be able to try again.
       log('Error in payNow: $e');
       Notify.error('Sale not recorded', 'The sale could not be saved: $e');
+    } finally {
+      _settling = false;
     }
   }
 
+  /// The sale stands whatever the drawer does; the cashier just needs to know
+  /// to open it by key (or the release lever underneath) this time.
+  static void _reportDrawer(DrawerResult result) {
+    if (!result.needsAttention) return;
+    Notify.error(
+      'Cash drawer did not open',
+      '${result.message ?? 'Unknown error.'} The sale was saved.',
+    );
+  }
+
   Future<void> payLater(String customerId) async {
+    if (_settling) return;
     if (cartItems.isEmpty) {
       Notify.error('Nothing to charge', 'Add an item before opening a tab');
       return;
@@ -138,15 +164,19 @@ class CheckoutController extends GetxController {
       Notify.error('No customer', 'Pick a customer to put this on their tab');
       return;
     }
+    _settling = true;
     try {
       selectedCustomerId.value = customerId;
       final items = cartItems.map((item) => item.toJson()).toList();
+      // No cash changes hands on a tab, so the drawer stays shut.
       await SalesService.saveTab(customerId, items, totalUSD.value,
           totalLBP.value, exchangeRate.value, tva.value);
       _finishSale();
     } catch (e) {
       log('Error in payLater: $e');
       Notify.error('Tab not opened', 'The tab could not be saved: $e');
+    } finally {
+      _settling = false;
     }
   }
 
